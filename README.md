@@ -55,7 +55,8 @@ curl -s localhost:8080/healthz
 | `GW_BODY_RETENTION_DAYS` | `30` | 正文字段保留天数 |
 | `GW_LOG_QUEUE_MAXSIZE` | `1000` | 写队列容量，满即丢弃 |
 | `GW_CLEANUP_BATCH_SIZE` | `5000` | 清理任务每批行数 |
-| `GW_AUTH_MODE` | `header_dev` | `header_dev` / `hmac` / `iam`，生产必须切 `hmac` 或 `iam` |
+| `GW_AUTH_MODE` | `hmac` | `hmac` / `iam` / `header_dev`；默认 fail-closed，配了 key 才服务 |
+| `GW_ALLOW_INSECURE_DEV` | 空 | 必须显式设 `1` 才能用 `header_dev`，否则 503 |
 | `GW_HEADER_KEY` | 空 | HMAC 共享密钥；一旦非空，`header_dev` 也强制验签 |
 | `GW_HMAC_WINDOW_SECONDS` | `300` | 签名时间戳容忍窗口（防重放） |
 
@@ -125,9 +126,12 @@ curl -s 'localhost:8080/api/gw/logs?status=success&page=1' \
 
 | 模式 | 行为 | 适用 |
 |---|---|---|
-| `header_dev`（默认） | 信任 `X-GW-User` / `X-GW-Roles`；**一旦设置 `GW_HEADER_KEY` 就强制验签** | 仅本地演示与测试 |
-| `hmac` | 必须提供 `X-GW-Ts`（Unix 秒）与 `X-GW-Signature = HMAC-SHA256(key, user\|roles\|ts)`；时间戳超出 300 秒窗口即拒绝 | 无 IAM 期间的联调/预发 |
+| `hmac`（默认） | 必须提供 `X-GW-Ts`（Unix 秒）与 `X-GW-Signature = HMAC-SHA256(key, user\|roles\|ts)`；时间戳超出 300 秒窗口即拒绝；**未配 `GW_HEADER_KEY` 直接 503** | 默认，无 IAM 期间的联调/预发 |
 | `iam` | 返回 503 并指出替换点，**不悄悄退化成信任请求头** | 接入 S2-IAM 后 |
+| `header_dev` | 信任 `X-GW-User` / `X-GW-Roles`，但**必须显式设 `GW_ALLOW_INSECURE_DEV=1`**，否则一律 503 | 仅本地演示与测试 |
+
+默认值刻意选成 fail-closed：不配密钥就不提供服务，而不是"先跑起来再说"。
+这样这套代码被误部署到联调或预发环境时，结果是 503，不是人人可当管理员。
 
 签名覆盖 `user|roles|ts` 三段，所以改角色、换用户、重放旧请求都会失败：
 

@@ -1,12 +1,16 @@
 """角色校验与请求头签名校验。
 
-三种模式，由环境变量 GW_AUTH_MODE 决定：
+三种模式，由环境变量 GW_AUTH_MODE 决定，**默认 hmac（fail-closed）**：
 
-* header_dev（默认）—— 仅本地演示与测试。直接信任 X-GW-User / X-GW-Roles。
-  生产环境禁止使用：伪造这两个头即可拿到 gateway_admin。
+* hmac（默认）—— 调用方持共享密钥，对 user|roles|ts 做 HMAC-SHA256 放
+  X-GW-Signature，X-GW-Ts 为 Unix 秒；签名不符或时间戳超出窗口一律 401。
+  未配置密钥时直接 503 —— 宁可不服务，也不默认信任请求头。
 * hmac —— 无 IAM 时的过渡方案。调用方持共享密钥，对 user|roles|ts 做
   HMAC-SHA256 放 X-GW-Signature，X-GW-Ts 为 Unix 秒；签名不符或时间戳超出
   窗口（默认 300 秒）一律 401。同时解决「头可伪造」与「可重放」两个问题。
+* header_dev —— 仅本地演示与测试。直接信任 X-GW-User / X-GW-Roles，
+  但必须显式设置 GW_ALLOW_INSECURE_DEV=1 才生效；否则 503，避免这套
+  「信任请求头」的逻辑被误部署到联调或预发环境。
 * iam —— 生产最终形态：调 S2-IAM 校验 token。本单范围内返回 503 并指出替换点，
   不悄悄退化回信任请求头。
 
@@ -24,9 +28,10 @@ from fastapi import Header, HTTPException
 
 WRITE_ROLE = "gateway_admin"
 
-AUTH_MODE = (os.getenv("GW_AUTH_MODE") or "header_dev").strip().lower()
+AUTH_MODE = (os.getenv("GW_AUTH_MODE") or "hmac").strip().lower()
 SHARED_KEY = os.environ.get("GW_HEADER_KEY") or ""
 TIMESTAMP_WINDOW_SECONDS = int(os.environ.get("GW_HMAC_WINDOW_SECONDS") or "300")
+INSECURE_DEV_ALLOWED = (os.getenv("GW_ALLOW_INSECURE_DEV") or "").strip().lower() in ("1", "true", "yes")
 
 
 @dataclass(frozen=True)
@@ -78,6 +83,13 @@ def get_principal(
     if mode == "hmac":
         _verify_signature(user, roles_raw, x_gw_ts, x_gw_signature)
     elif mode == "header_dev":
+        # 信任请求头是显式的、需要开关的动作，默认关闭
+        if not INSECURE_DEV_ALLOWED:
+            raise HTTPException(
+                status_code=503,
+                detail="header_dev 未启用：需设置 GW_ALLOW_INSECURE_DEV=1（仅限本地演示），"
+                       "或改用 hmac / iam 模式",
+            )
         # 一旦配了共享密钥就强制验签，避免本地模式被误带进联调环境
         if SHARED_KEY:
             _verify_signature(user, roles_raw, x_gw_ts, x_gw_signature)

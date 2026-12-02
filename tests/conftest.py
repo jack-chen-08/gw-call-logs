@@ -8,6 +8,11 @@ from __future__ import annotations
 
 import os
 
+# 必须在 import app.* 之前设置：rbac 的模式常量在导入时读取环境变量。
+# 测试跑的就是「演示模式 + 显式开关」，与 README 写的一致。
+os.environ.setdefault("GW_AUTH_MODE", "header_dev")
+os.environ.setdefault("GW_ALLOW_INSECURE_DEV", "1")
+
 import pytest
 from alembic import command
 from alembic.config import Config

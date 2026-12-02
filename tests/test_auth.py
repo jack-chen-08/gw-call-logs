@@ -65,3 +65,22 @@ def test_header_dev_mode_forces_verification_when_key_configured(client, monkeyp
     """即使是 header_dev，只要配了密钥就强制验签，防止本地模式被带进联调环境。"""
     monkeypatch.setattr(rbac, "SHARED_KEY", "k-123")
     assert client.get("/api/gw/logs", headers=ADMIN_HEADERS).status_code == 401
+
+
+def test_default_mode_is_fail_closed(client, monkeypatch):
+    """不给任何配置时默认走 hmac；没有密钥就直接 503，而不是放行。"""
+    monkeypatch.setattr(rbac, "AUTH_MODE", "hmac")
+    monkeypatch.setattr(rbac, "SHARED_KEY", "")
+    resp = client.get("/api/gw/logs", headers=ADMIN_HEADERS)
+    assert resp.status_code == 503
+
+
+def test_header_dev_requires_explicit_opt_in(client, monkeypatch):
+    """header_dev 必须显式开开关；未开时角色写对也一律 503。"""
+    monkeypatch.setattr(rbac, "AUTH_MODE", "header_dev")
+    monkeypatch.setattr(rbac, "SHARED_KEY", "")
+    monkeypatch.setattr(rbac, "INSECURE_DEV_ALLOWED", False)
+    assert client.get("/api/gw/logs", headers=ADMIN_HEADERS).status_code == 503
+
+    monkeypatch.setattr(rbac, "INSECURE_DEV_ALLOWED", True)
+    assert client.get("/api/gw/logs", headers=ADMIN_HEADERS).status_code == 200
