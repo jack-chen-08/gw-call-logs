@@ -24,7 +24,7 @@ from app.config import BODY_RETENTION_DAYS, STORE_MASKED_BODY_DEFAULT
 from app.db import get_db, get_session_factory
 from app.log_writer import CallLogWriter, cleanup_bodies
 from app.masking import mask, summarize
-from app.rbac import Principal, get_principal
+from app.rbac import AUTH_MODE, Principal, get_principal
 from app.repository import CallLogRepository
 from app.schemas import (
     CleanupOut,
@@ -86,15 +86,18 @@ async def gateway_error_handler(_: Request, exc: GatewayError) -> JSONResponse:
 @app.get("/healthz")
 def healthz(writer: CallLogWriter = Depends(get_writer)) -> dict[str, Any]:
     return {
-        "status": "ok",
+        # 有丢弃或写失败即降级：不接受「静默降级」
+        "status": "degraded" if writer.degraded else "ok",
         "queue_pending": writer._queue.qsize(),
         "written": writer.written,
         "dropped": writer.dropped,
         "write_failures": writer.failed,
+        "alerts": writer.alerts,
         "last_error": writer.last_error,
         "recent_errors": writer.recent_errors[-3:],
         "body_retention_days": BODY_RETENTION_DAYS,
         "store_masked_body_default": STORE_MASKED_BODY_DEFAULT,
+        "auth_mode": AUTH_MODE,
     }
 
 

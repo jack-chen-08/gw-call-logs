@@ -74,14 +74,20 @@ def writer(session_factory):
 
 
 @pytest.fixture()
-def client(db: Session, writer):
+def client(db: Session, writer, session_factory):
     from fastapi.testclient import TestClient
 
     from app.db import get_db
     from app.main import app, get_writer
 
     def _override_db():
-        yield db
+        # 每个请求一个 session，与生产行为一致；共用单个 session 会在并发下报
+        # "concurrent operations are not permitted"
+        sess = session_factory()
+        try:
+            yield sess
+        finally:
+            sess.close()
 
     app.dependency_overrides[get_db] = _override_db
     app.dependency_overrides[get_writer] = lambda: writer

@@ -44,6 +44,7 @@ class CallLogWriter:
         self.dropped = 0
         self.written = 0
         self.failed = 0
+        self.alerts = 0
         self.last_error: str | None = None
         self._recent_errors: deque[str] = deque(maxlen=20)
         if start:
@@ -74,13 +75,36 @@ class CallLogWriter:
             return True
         except queue.Full:
             self.dropped += 1
-            logger.warning("gw_call_logs 队列已满（%s），丢弃一条：request_id=%s",
-                           self._queue.maxsize, record.get("request_id"))
+            # 丢弃必须升级为 error 级告警：静默丢弃会丢审计痕迹
+            self._alert("queue_full", record)
             return False
         except Exception as exc:  # 连入队都出错也不能影响主调用
             self.dropped += 1
-            logger.error("gw_call_logs 入队异常，已忽略：%s", exc)
+            self._alert("enqueue_error", record, exc)
             return False
+
+    @property
+    def degraded(self) -> bool:
+        """一旦出现丢弃或写失败，健康检查就报 degraded，避免「静默降级」。"""
+        return self.dropped > 0 or self.failed > 0
+
+    def _alert(self, kind: str, record: dict, exc: Exception | None = None) -> None:
+        """告警出口：结构化 error 日志 + 计数 + 最近告警列表。
+
+        接入真实告警系统（企微/飞书/PagerDuty）时，只在本方法末尾追加一次
+        HTTP 推送即可，业务代码不需要知道告警怎么发。
+        """
+        self.alerts += 1
+        request_id = record.get("request_id")
+        message = (
+            f"gw_call_logs 告警 kind={kind} pending={self._queue.qsize()} "
+            f"dropped={self.dropped} written={self.written} request_id={request_id}"
+        )
+        if exc is not None:
+            message += f" err={exc}"
+        logger.error(message)
+        self.last_error = f"{kind}: {exc}" if exc is not None else kind
+        self._recent_errors.append(self.last_error)
 
     def flush(self, timeout: float = 5.0) -> bool:
         """等待队列排空（含当前正在写的一条）。超时返回 False。"""
@@ -118,10 +142,7 @@ class CallLogWriter:
         except Exception as exc:
             # 这里吞掉一切：写日志失败只允许打告警，不影响任何主流程
             self.failed += 1
-            self.last_error = str(exc)[:300]
-            self._recent_errors.append(self.last_error)
-            logger.error("gw_call_logs 写入失败（该条丢弃）：request_id=%s err=%s",
-                         record.get("request_id"), exc)
+            self._alert("write_failed", record, exc)
 
 
 def cleanup_bodies(
